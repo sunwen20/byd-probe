@@ -1,12 +1,17 @@
 package com.local.bydprobe;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ResolveInfo;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Build;
 
 import java.io.BufferedReader;
@@ -70,6 +75,15 @@ public class Probe {
                 .append((c.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
                 .append('\n');
         s.append("通知监听已连接: ").append(ProbeListener.connected).append('\n');
+        try {
+            AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+            s.append("媒体音量: ").append(am.getStreamVolume(AudioManager.STREAM_MUSIC))
+                    .append('/').append(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                    .append(am.isStreamMute(AudioManager.STREAM_MUSIC) ? "  已静音" : "")
+                    .append('\n');
+        } catch (Throwable t) {
+            s.append("媒体音量: 读取失败\n");
+        }
         return s.toString();
     }
 
@@ -236,7 +250,6 @@ public class Probe {
                     s.append(")\n");
                 }
             }
-            // 受控尝试：setMediaState(3,1,0)
             try {
                 Method ms = findMethod(cls, "setMediaState", int.class, int.class, int.class);
                 if (ms != null && dev != null) {
@@ -250,7 +263,6 @@ public class Probe {
             } catch (Throwable t) {
                 s.append("  >> setMediaState 失败: ").append(t).append('\n');
             }
-            // 受控尝试：setMediaInfo(1, byte[256])
             try {
                 Method mi = findMethod(cls, "setMediaInfo", int.class, byte[].class);
                 if (mi != null && dev != null) {
@@ -311,6 +323,54 @@ public class Probe {
         }
     }
 
+    /**
+     * 用本 App 的通知监听器身份读媒体会话，验证“能否拿到别的播放器的曲目”。
+     */
+    public static String sessions(Context c) {
+        StringBuilder s = new StringBuilder();
+        MediaSessionManager msm = (MediaSessionManager) c.getSystemService(Context.MEDIA_SESSION_SERVICE);
+        ComponentName cn = new ComponentName(c, ProbeListener.class);
+        List<MediaController> list = null;
+        String used = "监听器身份";
+        try {
+            list = msm.getActiveSessions(cn);
+        } catch (Throwable t) {
+            used = "监听器身份失败(" + t.getClass().getSimpleName() + ")，改试 null";
+            try {
+                list = msm.getActiveSessions(null);
+            } catch (Throwable t2) {
+                return "getActiveSessions 均失败: " + t2.getClass().getSimpleName() + ": " + t2.getMessage();
+            }
+        }
+        s.append("读取方式: ").append(used).append('\n');
+        s.append("会话数: ").append(list == null ? 0 : list.size()).append('\n');
+        if (list != null) {
+            for (MediaController mc : list) {
+                MediaMetadata md = mc.getMetadata();
+                PlaybackState ps = mc.getPlaybackState();
+                Object title = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_TITLE);
+                Object artist = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_ARTIST);
+                s.append("  ▸ ").append(mc.getPackageName())
+                        .append("  状态=").append(ps == null ? "-" : stateName(ps.getState()))
+                        .append("  标题=").append(title == null ? "(无)" : title)
+                        .append("  艺人=").append(artist == null ? "(无)" : artist)
+                        .append('\n');
+            }
+        }
+        return s.toString();
+    }
+
+    private static String stateName(int st) {
+        switch (st) {
+            case PlaybackState.STATE_PLAYING: return "播放中";
+            case PlaybackState.STATE_PAUSED: return "暂停";
+            case PlaybackState.STATE_STOPPED: return "停止";
+            case PlaybackState.STATE_BUFFERING: return "缓冲";
+            case PlaybackState.STATE_NONE: return "无";
+            default: return String.valueOf(st);
+        }
+    }
+
     public static String voice(Context c) {
         StringBuilder s = new StringBuilder();
         PackageManager pm = c.getPackageManager();
@@ -335,15 +395,6 @@ public class Probe {
             }
         } catch (Throwable t) {
             s.append("包扫描失败: ").append(t).append('\n');
-        }
-        try {
-            MediaSessionManager msm = (MediaSessionManager) c.getSystemService(Context.MEDIA_SESSION_SERVICE);
-            List<?> sessions = msm.getActiveSessions(null);
-            s.append("活动 MediaSession: ")
-                    .append(sessions == null ? "null（可能缺通知监听/媒体权限）" : sessions.size()).append('\n');
-        } catch (Throwable t) {
-            s.append("MediaSession: ").append(t.getClass().getSimpleName())
-                    .append(": ").append(t.getMessage()).append('\n');
         }
         return s.toString();
     }

@@ -33,7 +33,6 @@ public class AutoBootService extends AccessibilityService {
     public static volatile String lastAction = "(无)";
 
     private long lastDumpMs = 0;
-    private int dumpCount = 0;
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -47,7 +46,7 @@ public class AutoBootService extends AccessibilityService {
         if (root == null) return;
 
         String pkg = String.valueOf(event.getPackageName());
-        CharSequence title = event.getText() != null && !event.getText().isEmpty()
+        String title = event.getText() != null && !event.getText().isEmpty()
                 ? event.getText().toString() : "";
 
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -196,7 +195,6 @@ public class AutoBootService extends AccessibilityService {
             FileOutputStream fo = new FileOutputStream(f, true);
             fo.write(report.getBytes("UTF-8"));
             fo.close();
-            dumpCount++;
         } catch (Throwable ignored) {
         }
     }

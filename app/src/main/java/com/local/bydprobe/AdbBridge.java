@@ -5,6 +5,7 @@ import android.util.Base64;
 
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -307,7 +308,6 @@ public class AdbBridge {
         // BIT STRING
         readTag(x509, pos);
         int bitLen = readLen(x509, pos);
-        int unused = x509[pos[0]] & 0xff;
         pos[0]++;
         int pkcs1Len = bitLen - 1;
         byte[] pkcs1 = new byte[pkcs1Len];

@@ -3,6 +3,7 @@ package com.local.bydprobe;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
@@ -13,9 +14,11 @@ import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.media.audiofx.Visualizer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -24,18 +27,26 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
 public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private TextView logView;
+    private TextView logView, infoView, permView, clsView, instView, mediaView, shView, voiceView, vizStatus;
     private VisualizerView viz;
-    private TextView vizStatus;
     private Visualizer visualizer;
     private Tone tone;
     private MediaPlayer player;
     private AudioRecord mic;
     private Thread micThread;
     private volatile boolean micRunning;
+    private Uri lastExportUri;
+    private String lastExportPath;
     private static final int REQ_MIC = 1001;
     private static final int REQ_FILE = 1002;
 
@@ -54,13 +65,18 @@ public class MainActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
 
-        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.1");
+        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.2");
         addBody(root, "独立测试包，与云谣分离。反射调用均为只读探测或受控单次尝试，不做绕过、注入或系统修改。");
 
+        LinearLayout top = row(root);
+        addBtn(top, "一键全跑", v -> runAll());
+        addBtn(top, "导出报告", v -> exportAndToast(false));
+        addBtn(top, "分享报告", v -> shareReport());
+
         section(root, "① 设备与身份");
-        TextView info = addBody(root, "");
-        info.setText(Probe.info(this));
-        addBtn(root, "刷新身份", v -> runAsync("身份", () -> Probe.info(this), info));
+        infoView = addBody(root, "");
+        infoView.setText(Probe.info(this));
+        addBtn(root, "刷新身份", v -> runAsync("身份", () -> Probe.info(this), infoView));
 
         section(root, "② 屏幕律动（Visualizer 读本 App 音频会话）");
         viz = new VisualizerView(this);
@@ -76,38 +92,39 @@ public class MainActivity extends Activity {
         addBtn(r1, "麦克风兜底", v -> toggleMic());
 
         section(root, "③ BYDAUTO 权限（声明 ≠ 授予）");
-        TextView perm = addBody(root, "");
-        addBtn(root, "重新检测权限", v -> runAsync("权限", () -> Probe.permissions(this), perm));
+        permView = addBody(root, "");
+        addBtn(root, "重新检测权限", v -> runAsync("权限", () -> Probe.permissions(this), permView));
 
         section(root, "④ BYD 硬件类是否存在");
-        TextView cls = addBody(root, "");
-        addBtn(root, "检测硬件类", v -> runAsync("类", Probe::classes, cls));
+        clsView = addBody(root, "");
+        addBtn(root, "检测硬件类", v -> runAsync("类", Probe::classes, clsView));
 
         section(root, "⑤ 仪表媒体上报（App 身份反射）");
-        TextView inst = addBody(root, "");
-        addBtn(root, "枚举仪表方法", v -> runAsync("仪表方法", () -> Probe.instrumentMethods(this), inst));
+        instView = addBody(root, "");
+        mediaView = addBody(root, "");
+        addBtn(root, "枚举仪表方法", v -> runAsync("仪表方法", () -> Probe.instrumentMethods(this), instView));
         LinearLayout r2 = row(root);
         EditText etState = edit(r2, "state=3");
         EditText etProg = edit(r2, "progress=50");
         EditText etSrc = edit(r2, "source=1");
-        addBtn(root, "尝试 sendMusicState", v -> runAsync("sendMusicState",
-                () -> Probe.invokeInt(this, "sendMusicState", parse(etState, 3)), inst));
-        addBtn(root, "尝试 sendMusicPlaybackProgress", v -> runAsync("sendMusicPlaybackProgress",
-                () -> Probe.invokeInt(this, "sendMusicPlaybackProgress", parse(etProg, 50)), inst));
-        addBtn(root, "尝试 sendMusicSource", v -> runAsync("sendMusicSource",
-                () -> Probe.invokeInt(this, "sendMusicSource", parse(etSrc, 1)), inst));
-        addBtn(root, "尝试 setMediaState / setMediaInfo", v -> runAsync("媒体通道", () -> Probe.tryMedia(this), inst));
+        addBtn(root, "sendMusicState", v -> runAsync("sendMusicState",
+                () -> Probe.invokeInt(this, "sendMusicState", parse(etState, 3)), instView));
+        addBtn(root, "sendMusicPlaybackProgress", v -> runAsync("sendMusicPlaybackProgress",
+                () -> Probe.invokeInt(this, "sendMusicPlaybackProgress", parse(etProg, 50)), instView));
+        addBtn(root, "sendMusicSource", v -> runAsync("sendMusicSource",
+                () -> Probe.invokeInt(this, "sendMusicSource", parse(etSrc, 1)), instView));
+        addBtn(root, "setMediaState / setMediaInfo", v -> runAsync("媒体通道", () -> Probe.tryMedia(this), mediaView));
 
         section(root, "⑥ ADB / Shell 能力");
-        TextView sh = addBody(root, "");
-        addBtn(root, "检测 shell/root/Shizuku", v -> runAsync("shell", Probe::shellInfo, sh));
+        shView = addBody(root, "");
+        addBtn(root, "检测 shell/root/Shizuku", v -> runAsync("shell", Probe::shellInfo, shView));
         addBody(root, "电脑端命令（复制后在 adb shell 执行，再回 App 点“重新检测”）：");
-        TextView adb = addBody(root, Probe.adbCommands());
+        addBody(root, Probe.adbCommands());
         addBtn(root, "复制 ADB 命令", v -> copy(Probe.adbCommands()));
 
         section(root, "⑦ 语音 / 媒体会话");
-        TextView voice = addBody(root, "");
-        addBtn(root, "检测语音服务与媒体会话", v -> runAsync("语音", () -> Probe.voice(this), voice));
+        voiceView = addBody(root, "");
+        addBtn(root, "检测语音服务与媒体会话", v -> runAsync("语音", () -> Probe.voice(this), voiceView));
 
         section(root, "运行日志");
         logView = new TextView(this);
@@ -116,12 +133,40 @@ public class MainActivity extends Activity {
         logView.setBackgroundColor(0xFF0B0E11);
         logView.setTextColor(0xFFB8D4E3);
         logView.setPadding(dp(8), dp(8), dp(8), dp(8));
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(230));
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(220));
         llp.topMargin = dp(6);
         root.addView(logView, llp);
         LinearLayout lr = row(root);
         addBtn(lr, "复制日志", v -> copy(logView.getText().toString()));
         addBtn(lr, "清空日志", v -> logView.setText(""));
+    }
+
+    private void runAll() {
+        appendLog("===== 一键全跑 =====");
+        new Thread(() -> {
+            step("身份", () -> Probe.info(this), infoView);
+            step("权限", () -> Probe.permissions(this), permView);
+            step("类", Probe::classes, clsView);
+            step("仪表方法", () -> Probe.instrumentMethods(this), instView);
+            step("媒体通道", () -> Probe.tryMedia(this), mediaView);
+            step("shell", Probe::shellInfo, shView);
+            step("语音", () -> Probe.voice(this), voiceView);
+            exportAndToast(true);
+        }).start();
+    }
+
+    private void step(String tag, Job job, TextView target) {
+        String r;
+        try {
+            r = job.run();
+        } catch (Throwable t) {
+            r = tag + " 失败: " + t;
+        }
+        final String rr = r;
+        ui.post(() -> {
+            target.setText(rr);
+            appendLog("[" + tag + "]\n" + rr);
+        });
     }
 
     private void runAsync(String tag, Job job, TextView target) {
@@ -145,8 +190,88 @@ public class MainActivity extends Activity {
     private void appendLog(String s) {
         if (logView == null) return;
         String all = logView.getText().toString() + "\n" + s;
-        if (all.length() > 30000) all = all.substring(all.length() - 30000);
+        if (all.length() > 40000) all = all.substring(all.length() - 40000);
         logView.setText(all);
+    }
+
+    private String buildReport() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("BYD 律动 / 仪表 / ADB 测试报告\n");
+        sb.append("时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append('\n');
+        sb.append("型号: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append("  Android ").append(Build.VERSION.RELEASE).append('\n\n');
+        sb.append("【①身份】\n").append(txt(infoView)).append('\n');
+        sb.append("【②屏幕律动状态】\n").append(txt(vizStatus)).append('\n');
+        sb.append("【③BYDAUTO 权限】\n").append(txt(permView)).append('\n');
+        sb.append("【④硬件类】\n").append(txt(clsView)).append('\n');
+        sb.append("【⑤仪表方法】\n").append(txt(instView)).append('\n');
+        sb.append("【⑤媒体通道】\n").append(txt(mediaView)).append('\n');
+        sb.append("【⑥shell】\n").append(txt(shView)).append('\n');
+        sb.append("【⑦语音会话】\n").append(txt(voiceView)).append('\n');
+        sb.append("【运行日志】\n").append(txt(logView)).append('\n');
+        return sb.toString();
+    }
+
+    private String txt(TextView v) {
+        return v == null || v.getText() == null ? "(空)" : v.getText().toString();
+    }
+
+    private void exportAndToast(boolean quiet) {
+        String content = buildReport();
+        String name = "bydprobe-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".txt";
+        lastExportUri = null;
+        lastExportPath = null;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/BYDProbe");
+                Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (u != null) {
+                    OutputStream os = getContentResolver().openOutputStream(u);
+                    os.write(content.getBytes("UTF-8"));
+                    os.close();
+                    lastExportUri = u;
+                    lastExportPath = "下载/BYDProbe/" + name;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (lastExportUri == null) {
+            try {
+                File dir = getExternalFilesDir(null);
+                File f = new File(dir, name);
+                FileOutputStream fo = new FileOutputStream(f);
+                fo.write(content.getBytes("UTF-8"));
+                fo.close();
+                lastExportPath = f.getAbsolutePath();
+            } catch (Throwable t) {
+                lastExportPath = "写入失败: " + t;
+            }
+        }
+        final String p = String.valueOf(lastExportPath);
+        ui.post(() -> {
+            appendLog("报告已保存: " + p);
+            if (!quiet) Toast.makeText(this, "已保存到 " + p, Toast.LENGTH_LONG).show();
+            else Toast.makeText(this, "全跑完成，报告已保存\n" + p, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void shareReport() {
+        if (lastExportUri == null) {
+            exportAndToast(false);
+        }
+        if (lastExportUri == null) {
+            Toast.makeText(this, "暂不支持直接分享，请用“导出报告”后从下载目录取文件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_STREAM, lastExportUri);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(i, "分享测试报告"));
     }
 
     private int dp(int v) {

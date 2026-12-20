@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acc_desc">BYD 律动测试的自启动/极速模式辅助探测。默认只记录窗口节点，不会自动点击；自动点击需在应用内手动开启，且仅在设置类页面、匹配本应用名称时操作。</string>
+</resources>

@@ -47,8 +47,20 @@ public class MainActivity extends Activity {
     private volatile boolean micRunning;
     private Uri lastExportUri;
     private String lastExportPath;
+    private String vizBase = "";
+    private String vizNote = "";
     private static final int REQ_MIC = 1001;
     private static final int REQ_FILE = 1002;
+
+    private final Runnable vizTick = new Runnable() {
+        @Override
+        public void run() {
+            if (vizStatus != null && viz != null) {
+                vizStatus.setText(vizBase + "\n" + viz.diag() + (vizNote.isEmpty() ? "" : "\n" + vizNote));
+            }
+            if (tone != null || player != null) ui.postDelayed(this, 500);
+        }
+    };
 
     private interface Job {
         String run() throws Exception;
@@ -65,7 +77,7 @@ public class MainActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
 
-        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.2");
+        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.4");
         addBody(root, "独立测试包，与云谣分离。反射调用均为只读探测或受控单次尝试，不做绕过、注入或系统修改。");
 
         LinearLayout top = row(root);
@@ -78,18 +90,21 @@ public class MainActivity extends Activity {
         infoView.setText(Probe.info(this));
         addBtn(root, "刷新身份", v -> runAsync("身份", () -> Probe.info(this), infoView));
 
-        section(root, "② 屏幕律动（Visualizer 读本 App 音频会话）");
+        section(root, "② 屏幕律动（Visualizer / 自算 PCM）");
         viz = new VisualizerView(this);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, dp(170));
         vlp.topMargin = dp(6);
         vlp.bottomMargin = dp(6);
         root.addView(viz, vlp);
-        vizStatus = addBody(root, "未播放。点“播放测试音”后应出现频谱柱。");
+        vizStatus = addBody(root, "未播放。点“播放测试音”后应出现频柱。");
         LinearLayout r1 = row(root);
-        addBtn(r1, "播放测试音", v -> startTone());
+        addBtn(r1, "扫频音(自算)", v -> startTone());
+        addBtn(r1, "内置WAV(MediaPlayer)", v -> startBuiltinWav());
         addBtn(r1, "停止", v -> stopAll());
-        addBtn(r1, "选本地音频", v -> pickFile());
-        addBtn(r1, "麦克风兜底", v -> toggleMic());
+        LinearLayout r1b = row(root);
+        addBtn(r1b, "选本地音频", v -> pickFile());
+        addBtn(r1b, "麦克风兜底", v -> toggleMic());
+        addBtn(r1b, "清诊断", v -> { viz.resetDiag(); vizNote = ""; vizBase = "诊断已清零"; vizStatus.setText(vizBase); });
 
         section(root, "③ BYDAUTO 权限（声明 ≠ 授予）");
         permView = addBody(root, "");
@@ -201,7 +216,8 @@ public class MainActivity extends Activity {
         sb.append("型号: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append("  Android ").append(Build.VERSION.RELEASE).append("\n\n");
         sb.append("【①身份】\n").append(txt(infoView)).append('\n');
-        sb.append("【②屏幕律动状态】\n").append(txt(vizStatus)).append('\n');
+        sb.append("【②屏幕律动】\n").append(txt(vizStatus)).append('\n');
+        if (viz != null) sb.append("诊断: ").append(viz.diag()).append('\n');
         sb.append("【③BYDAUTO 权限】\n").append(txt(permView)).append('\n');
         sb.append("【④硬件类】\n").append(txt(clsView)).append('\n');
         sb.append("【⑤仪表方法】\n").append(txt(instView)).append('\n');
@@ -353,14 +369,117 @@ public class MainActivity extends Activity {
 
     private void startTone() {
         stopToneOnly();
+        stopPlayer();
+        stopMic();
+        stopViz();
+        if (viz != null) viz.resetDiag();
+        vizNote = "";
         try {
-            tone = new Tone();
+            tone = new Tone(viz);
             tone.start();
             startViz(tone.session());
-            vizStatus.setText("测试音播放中（约 200→2000Hz 扫频）。Visualizer 会话=" + tone.session());
+            vizBase = "扫频音播放中（200→2000Hz，自算频谱）。会话=" + tone.session();
+            vizStatus.setText(vizBase);
+            ui.removeCallbacks(vizTick);
+            ui.post(vizTick);
         } catch (Throwable t) {
             vizStatus.setText("播放失败: " + t);
         }
+    }
+
+    /** 用 MediaPlayer 走“正常混音通路”播放内置 WAV，看 Visualizer 是否能回数据。 */
+    private void startBuiltinWav() {
+        stopToneOnly();
+        stopPlayer();
+        stopMic();
+        stopViz();
+        if (viz != null) viz.resetDiag();
+        vizNote = "";
+        vizBase = "内置 WAV 启动中…";
+        vizStatus.setText(vizBase);
+        new Thread(() -> {
+            String err = null;
+            File f = null;
+            try {
+                f = makeWav();
+            } catch (Throwable t) {
+                err = String.valueOf(t);
+            }
+            final String e2 = err;
+            final File ff = f;
+            ui.post(() -> {
+                if (e2 != null || ff == null) {
+                    vizStatus.setText("WAV 生成失败: " + e2);
+                    return;
+                }
+                try {
+                    player = new MediaPlayer();
+                    player.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                    player.setDataSource(ff.getAbsolutePath());
+                    player.setLooping(true);
+                    player.prepare();
+                    player.start();
+                    startViz(player.getAudioSessionId());
+                    vizBase = "内置 WAV 播放中（MediaPlayer）。会话=" + player.getAudioSessionId();
+                    vizStatus.setText(vizBase);
+                    ui.removeCallbacks(vizTick);
+                    ui.post(vizTick);
+                } catch (Throwable t) {
+                    vizStatus.setText("播放失败: " + t);
+                }
+            });
+        }).start();
+    }
+
+    private File makeWav() throws Exception {
+        int sr = 44100;
+        int seconds = 8;
+        int n = sr * seconds;
+        File f = new File(getCacheDir(), "sweep.wav");
+        FileOutputStream fo = new FileOutputStream(f);
+        byte[] h = new byte[44];
+        int dataLen = n * 2;
+        h[0] = 'R'; h[1] = 'I'; h[2] = 'F'; h[3] = 'F';
+        writeInt(h, 4, 36 + dataLen);
+        h[8] = 'W'; h[9] = 'A'; h[10] = 'V'; h[11] = 'E';
+        h[12] = 'f'; h[13] = 'm'; h[14] = 't'; h[15] = ' ';
+        writeInt(h, 16, 16);
+        h[20] = 1; h[21] = 0;
+        h[22] = 1; h[23] = 0;
+        writeInt(h, 24, sr);
+        writeInt(h, 28, sr * 2);
+        h[32] = 2; h[33] = 0;
+        h[34] = 16; h[35] = 0;
+        h[36] = 'd'; h[37] = 'a'; h[38] = 't'; h[39] = 'a';
+        writeInt(h, 40, dataLen);
+        fo.write(h);
+        byte[] buf = new byte[4096];
+        double phase = 0;
+        int written = 0;
+        while (written < n) {
+            int chunk = Math.min(2048, n - written);
+            for (int i = 0; i < chunk; i++) {
+                double pos = (double) (written + i) / sr;
+                double freq = 200 + 1800 * (pos % seconds) / seconds;
+                phase += 2 * Math.PI * freq / sr;
+                short s = (short) (Math.sin(phase) * 0.28 * Short.MAX_VALUE);
+                buf[i * 2] = (byte) (s & 0xFF);
+                buf[i * 2 + 1] = (byte) ((s >> 8) & 0xFF);
+            }
+            fo.write(buf, 0, chunk * 2);
+            written += chunk;
+        }
+        fo.close();
+        return f;
+    }
+
+    private static void writeInt(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xFF);
+        b[off + 1] = (byte) ((v >> 8) & 0xFF);
+        b[off + 2] = (byte) ((v >> 16) & 0xFF);
+        b[off + 3] = (byte) ((v >> 24) & 0xFF);
     }
 
     private void pickFile() {
@@ -383,6 +502,8 @@ public class MainActivity extends Activity {
         stopPlayer();
         stopMic();
         stopViz();
+        if (viz != null) viz.resetDiag();
+        vizNote = "";
         try {
             player = new MediaPlayer();
             player.setAudioAttributes(new AudioAttributes.Builder()
@@ -392,7 +513,10 @@ public class MainActivity extends Activity {
             player.prepare();
             player.start();
             startViz(player.getAudioSessionId());
-            vizStatus.setText("本地音频播放中，会话=" + player.getAudioSessionId());
+            vizBase = "本地音频播放中，会话=" + player.getAudioSessionId();
+            vizStatus.setText(vizBase);
+            ui.removeCallbacks(vizTick);
+            ui.post(vizTick);
         } catch (Throwable t) {
             vizStatus.setText("播放失败: " + t);
         }
@@ -402,20 +526,32 @@ public class MainActivity extends Activity {
         stopViz();
         try {
             visualizer = new Visualizer(session);
-            visualizer.setCaptureSize(Visualizer.getCaptureSizeRange()[1]);
+            StringBuilder note = new StringBuilder();
+            int size = visualizer.setCaptureSize(Visualizer.getCaptureSizeRange()[1]);
+            note.append("Visualizer 会话=").append(session)
+                    .append(" setCaptureSize=").append(size);
             visualizer.setDataCaptureListener(new Visualizer.OnDataCaptureListener() {
                 @Override
                 public void onWaveFormDataCapture(Visualizer v, byte[] w, int sr) {
+                    if (viz != null) viz.setWave(w);
                 }
 
                 @Override
                 public void onFftDataCapture(Visualizer v, byte[] f, int sr) {
                     if (viz != null) viz.setFft(f);
                 }
-            }, Visualizer.getMaxCaptureRate() / 2, false, true);
-            visualizer.setEnabled(true);
+            }, Visualizer.getMaxCaptureRate() / 2, true, true);
+            int st = visualizer.setEnabled(true);
+            note.append(" setEnabled=").append(st)
+                    .append(st == Visualizer.SUCCESS ? "(成功)" : "(失败)")
+                    .append(" enabled=").append(visualizer.getEnabled())
+                    .append(" rate=").append(visualizer.getSamplingRate());
+            vizNote = note.toString();
+            if (st != Visualizer.SUCCESS) {
+                vizNote += "\n该 ROM 拒绝启用 Visualizer，频谱只能用自算 PCM 路径。";
+            }
         } catch (Throwable t) {
-            vizStatus.setText("Visualizer 启动失败: " + t);
+            vizNote = "Visualizer 启动失败: " + t;
         }
     }
 
@@ -474,19 +610,14 @@ public class MainActivity extends Activity {
                 short[] buf = new short[1024];
                 while (micRunning) {
                     int n = mic.read(buf, 0, buf.length);
-                    if (n > 0) {
-                        double sum = 0;
-                        for (int i = 0; i < n; i++) sum += buf[i] * buf[i];
-                        double rms = Math.sqrt(sum / n) / Short.MAX_VALUE;
-                        float v = (float) Math.min(1f, rms * 3.5);
-                        ui.post(() -> {
-                            if (viz != null) viz.setLevel(v);
-                        });
-                    }
+                    if (n > 0 && viz != null) viz.setPcm(buf, n);
                 }
             }, "mic");
             micThread.start();
-            vizStatus.setText("麦克风兜底采集中（仅电平，非频谱）");
+            vizBase = "麦克风兜底采集中（自算频谱）";
+            vizStatus.setText(vizBase);
+            ui.removeCallbacks(vizTick);
+            ui.post(vizTick);
         } catch (Throwable t) {
             vizStatus.setText("麦克风启动失败: " + t);
         }
@@ -507,8 +638,10 @@ public class MainActivity extends Activity {
         stopPlayer();
         stopMic();
         stopViz();
+        ui.removeCallbacks(vizTick);
         if (viz != null) viz.setFft(null);
-        vizStatus.setText("已停止。");
+        vizBase = "已停止。";
+        vizStatus.setText(vizBase);
     }
 
     @Override
@@ -521,6 +654,11 @@ public class MainActivity extends Activity {
         AudioTrack track;
         Thread th;
         volatile boolean run;
+        final VisualizerView viz;
+
+        Tone(VisualizerView v) {
+            this.viz = v;
+        }
 
         void start() {
             int sr = 44100;
@@ -533,8 +671,9 @@ public class MainActivity extends Activity {
                             .setSampleRate(sr)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(Math.max(min, 8192))
+                    .setBufferSizeInBytes(Math.max(min, 16384))
                     .setTransferMode(AudioTrack.MODE_STREAM).build();
+            try { track.setVolume(1f); } catch (Throwable ignored) {}
             track.play();
             run = true;
             th = new Thread(this, "tone");
@@ -557,6 +696,7 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     break;
                 }
+                if (viz != null) viz.setPcm(d, d.length);
             }
         }
 

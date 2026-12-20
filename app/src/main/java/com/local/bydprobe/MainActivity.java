@@ -199,7 +199,7 @@ public class MainActivity extends Activity {
         sb.append("BYD 律动 / 仪表 / ADB 测试报告\n");
         sb.append("时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append('\n');
         sb.append("型号: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-                .append("  Android ").append(Build.VERSION.RELEASE).append('\n\n');
+                .append("  Android ").append(Build.VERSION.RELEASE).append("\n\n");
         sb.append("【①身份】\n").append(txt(infoView)).append('\n');
         sb.append("【②屏幕律动状态】\n").append(txt(vizStatus)).append('\n');
         sb.append("【③BYDAUTO 权限】\n").append(txt(permView)).append('\n');
@@ -254,8 +254,7 @@ public class MainActivity extends Activity {
         final String p = String.valueOf(lastExportPath);
         ui.post(() -> {
             appendLog("报告已保存: " + p);
-            if (!quiet) Toast.makeText(this, "已保存到 " + p, Toast.LENGTH_LONG).show();
-            else Toast.makeText(this, "全跑完成，报告已保存\n" + p, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, (quiet ? "全跑完成，报告已保存\n" : "已保存到 ") + p, Toast.LENGTH_LONG).show();
         });
     }
 
@@ -351,8 +350,6 @@ public class MainActivity extends Activity {
         cm.setPrimaryClip(ClipData.newPlainText("bydprobe", s));
         Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
     }
-
-    // ---------- 音频 ----------
 
     private void startTone() {
         stopToneOnly();

@@ -10,8 +10,8 @@ android {
         applicationId "com.local.bydprobe"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "0.3-test"
+        versionCode 4
+        versionName "0.4-test"
     }
 
     compileOptions {
@@ -28,5 +28,5 @@ android {
 }
 
 dependencies {
-    // 零第三方依赖：全部使用 Android framework，便于审计与离线构建
+    // 零第三方依依赖：全部使用 Android framework，便于审计与离线构建
 }

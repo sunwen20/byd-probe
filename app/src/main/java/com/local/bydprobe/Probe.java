@@ -323,9 +323,7 @@ public class Probe {
         }
     }
 
-    /**
-     * 用本 App 的通知监听器身份读媒体会话，验证“能否拿到别的播放器的曲目”。
-     */
+    /** 用本 App 的通知监听器身份读媒体会话，验证能否拿到别的播放器的曲目。 */
     public static String sessions(Context c) {
         StringBuilder s = new StringBuilder();
         MediaSessionManager msm = (MediaSessionManager) c.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -346,14 +344,29 @@ public class Probe {
         s.append("会话数: ").append(list == null ? 0 : list.size()).append('\n');
         if (list != null) {
             for (MediaController mc : list) {
-                MediaMetadata md = mc.getMetadata();
-                PlaybackState ps = mc.getPlaybackState();
-                Object title = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_TITLE);
-                Object artist = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_ARTIST);
-                s.append("  ▸ ").append(mc.getPackageName())
-                        .append("  状态=").append(ps == null ? "-" : stateName(ps.getState()))
-                        .append("  标题=").append(title == null ? "(无)" : title)
-                        .append("  艺人=").append(artist == null ? "(无)" : artist)
+                String title;
+                String artist;
+                String state;
+                try {
+                    MediaMetadata md = mc.getMetadata();
+                    CharSequence t1 = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_TITLE);
+                    CharSequence a1 = md == null ? null : md.getText(MediaMetadata.METADATA_KEY_ARTIST);
+                    title = t1 == null ? "(无)" : t1.toString();
+                    artist = a1 == null ? "(无)" : a1.toString();
+                } catch (Throwable t) {
+                    title = "读取失败";
+                    artist = "读取失败";
+                }
+                try {
+                    PlaybackState ps = mc.getPlaybackState();
+                    state = ps == null ? "-" : stateName(ps.getState());
+                } catch (Throwable t) {
+                    state = "读取失败";
+                }
+                s.append("  > ").append(mc.getPackageName())
+                        .append("  状态=").append(state)
+                        .append("  标题=").append(title)
+                        .append("  艺人=").append(artist)
                         .append('\n');
             }
         }
@@ -382,20 +395,7 @@ public class Probe {
                 s.append("  ").append(ri.serviceInfo.packageName).append('/').append(ri.serviceInfo.name).append('\n');
             }
         }
-        try {
-            List<PackageInfo> all = pm.getInstalledPackages(0);
-            int hit = 0;
-            for (PackageInfo pi : all) {
-                String p = pi.packageName.toLowerCase();
-                if (p.contains("byd") || p.contains("voice") || p.contains("speech")
-                        || p.contains("dilink") || p.contains("di.link")) {
-                    s.append("  pkg: ").append(pi.packageName).append('\n');
-                    if (++hit > 40) break;
-                }
-            }
-        } catch (Throwable t) {
-            s.append("包扫描失败: ").append(t).append('\n');
-        }
+        s.append("--- 媒体会话 ---\n").append(sessions(c));
         return s.toString();
     }
 

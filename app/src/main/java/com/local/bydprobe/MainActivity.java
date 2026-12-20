@@ -19,8 +19,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,12 +34,17 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView logView, infoView, permView, clsView, instView, mediaView, shView, voiceView, vizStatus;
+    private TextView adbView, accView, dumpView;
+    private EditText adbHost, adbPort, customCmd;
+    private CheckBox autoClickChk, customConfirmChk;
+    private AdbBridge adbBridge;
     private VisualizerView viz;
     private Visualizer visualizer;
     private Tone tone;
@@ -47,6 +54,8 @@ public class MainActivity extends Activity {
     private volatile boolean micRunning;
     private Uri lastExportUri;
     private String lastExportPath;
+    private Uri lastLogUri;
+    private String lastLogPath;
     private String vizBase = "";
     private String vizNote = "";
     private static final int REQ_MIC = 1001;
@@ -77,7 +86,7 @@ public class MainActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
 
-        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.4");
+        addTitle(root, "BYD 律动 / 仪表 / ADB 可行性探测 0.6");
         addBody(root, "独立测试包，与云谣分离。反射调用均为只读探测或受控单次尝试，不做绕过、注入或系统修改。");
 
         LinearLayout top = row(root);
@@ -141,6 +150,9 @@ public class MainActivity extends Activity {
         voiceView = addBody(root, "");
         addBtn(root, "检测语音服务与媒体会话", v -> runAsync("语音", () -> Probe.voice(this), voiceView));
 
+        buildAdbSection(root);
+        buildAccSection(root);
+
         section(root, "运行日志");
         logView = new TextView(this);
         logView.setTextSize(11);
@@ -153,7 +165,10 @@ public class MainActivity extends Activity {
         root.addView(logView, llp);
         LinearLayout lr = row(root);
         addBtn(lr, "复制日志", v -> copy(logView.getText().toString()));
-        addBtn(lr, "清空日志", v -> logView.setText(""));
+        addBtn(lr, "导出日志", v -> exportLog(false));
+        addBtn(lr, "分享日志", v -> shareLog());
+        LinearLayout lr2 = row(root);
+        addBtn(lr2, "清空日志", v -> logView.setText(""));
     }
 
     private void runAll() {
@@ -166,6 +181,8 @@ public class MainActivity extends Activity {
             step("媒体通道", () -> Probe.tryMedia(this), mediaView);
             step("shell", Probe::shellInfo, shView);
             step("语音", () -> Probe.voice(this), voiceView);
+            step("ADB桥", this::adbStatus, adbView);
+            step("无障碍", this::accStatus, accView);
             exportAndToast(true);
         }).start();
     }
@@ -224,6 +241,9 @@ public class MainActivity extends Activity {
         sb.append("【⑤媒体通道】\n").append(txt(mediaView)).append('\n');
         sb.append("【⑥shell】\n").append(txt(shView)).append('\n');
         sb.append("【⑦语音会话】\n").append(txt(voiceView)).append('\n');
+        sb.append("【⑧ADB桥】\n").append(txt(adbView)).append('\n');
+        sb.append("【⑨无障碍】\n").append(txt(accView)).append('\n');
+        sb.append("【无障碍节点dump】\n").append(dumpView == null ? "(空)" : dumpView.getText()).append('\n');
         sb.append("【运行日志】\n").append(txt(logView)).append('\n');
         return sb.toString();
     }
@@ -287,6 +307,84 @@ public class MainActivity extends Activity {
         i.putExtra(Intent.EXTRA_STREAM, lastExportUri);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivity(Intent.createChooser(i, "分享测试报告"));
+    }
+
+    // ---------- 检测日志导出 / 分享 ----------
+
+    private String buildLogText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("BYD律动测试 检测日志\n");
+        sb.append("版本: 0.6-test (versionCode 6)\n");
+        sb.append("时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append('\n');
+        sb.append("型号: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append("  Android ").append(Build.VERSION.RELEASE)
+                .append(" SDK ").append(Build.VERSION.SDK_INT).append('\n');
+        sb.append("================================\n");
+        sb.append("【运行日志】\n").append(txt(logView)).append('\n');
+        sb.append("================================\n");
+        sb.append("【ADB桥】\n").append(txt(adbView)).append('\n');
+        sb.append("【无障碍状态】\n").append(txt(accView)).append('\n');
+        sb.append("【无障碍节点dump】\n")
+                .append(dumpView == null ? "(空)" : dumpView.getText()).append('\n');
+        return sb.toString();
+    }
+
+    private void exportLog(boolean quiet) {
+        String content = buildLogText();
+        String name = "bydprobe-log-"
+                + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".txt";
+        lastLogUri = null;
+        lastLogPath = null;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/BYDProbe");
+                Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (u != null) {
+                    OutputStream os = getContentResolver().openOutputStream(u);
+                    os.write(content.getBytes("UTF-8"));
+                    os.close();
+                    lastLogUri = u;
+                    lastLogPath = "下载/BYDProbe/" + name;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (lastLogUri == null) {
+            try {
+                File dir = getExternalFilesDir(null);
+                File f = new File(dir, name);
+                FileOutputStream fo = new FileOutputStream(f);
+                fo.write(content.getBytes("UTF-8"));
+                fo.close();
+                lastLogPath = f.getAbsolutePath();
+            } catch (Throwable t) {
+                lastLogPath = "写入失败: " + t;
+            }
+        }
+        final String p = String.valueOf(lastLogPath);
+        ui.post(() -> {
+            appendLog("检测日志已保存: " + p);
+            Toast.makeText(this, (quiet ? "日志已保存\n" : "已保存到 ") + p, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void shareLog() {
+        if (lastLogUri == null) {
+            exportLog(true);
+        }
+        if (lastLogUri == null) {
+            Toast.makeText(this, "暂不支持直接分享，请用“导出日志”后从下载目录取文件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_STREAM, lastLogUri);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(i, "分享检测日志"));
     }
 
     private int dp(int v) {
@@ -365,6 +463,180 @@ public class MainActivity extends Activity {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         cm.setPrimaryClip(ClipData.newPlainText("bydprobe", s));
         Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+    }
+
+    // ================= ⑧ ADB 桥 =================
+
+    private void buildAdbSection(LinearLayout root) {
+        section(root, "⑧ ADB 桥（本机回环，自生成密钥）");
+        adbView = addBody(root, "");
+        adbHost = edit(root, "主机，默认 127.0.0.1");
+        adbHost.setText("127.0.0.1");
+        adbPort = edit(root, "端口，默认 5555");
+        adbPort.setText("5555");
+
+        LinearLayout rk = row(root);
+        addBtn(rk, "查看/复制公钥", v -> showPubKey());
+        addBtn(rk, "连接自检 id", v -> runAdb("id"));
+
+        addBody(root, "预设命令（点按钮即执行；媒体按键/语音意图为 shell 受控操作）：");
+        List<String[]> presets = AdbBridge.presets();
+        for (int i = 0; i < presets.size(); i += 2) {
+            LinearLayout pr = row(root);
+            final String[] a = presets.get(i);
+            addBtn(pr, a[0], v -> runAdb(a[1]));
+            if (i + 1 < presets.size()) {
+                final String[] b = presets.get(i + 1);
+                addBtn(pr, b[0], v -> runAdb(b[1]));
+            } else {
+                View spacer = new View(this);
+                pr.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+        }
+
+        addBody(root, "自定义命令（需勾选确认；仅在你自己的车机上使用）：");
+        customCmd = edit(root, "例如 settings get global ...");
+        customConfirmChk = new CheckBox(this);
+        customConfirmChk.setText("我已知晓：将以 shell 身份在车机执行该命令");
+        customConfirmChk.setTextSize(11);
+        root.addView(customConfirmChk);
+        LinearLayout rc = row(root);
+        addBtn(rc, "执行自定义命令", v -> {
+            String cmd = customCmd.getText().toString().trim();
+            if (cmd.isEmpty()) {
+                Toast.makeText(this, "请输入命令", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!customConfirmChk.isChecked()) {
+                Toast.makeText(this, "请先勾选确认", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            runAdb(cmd);
+        });
+        addBtn(rc, "复制公钥", v -> copy(adbBridge == null ? "" : adbBridge.getAdbPublicKey()));
+
+        addBody(root, "说明：车机需开启网络 ADB（adbd 监听 5555）。首次连接若车机弹授权框，请在车机上允许；公钥指纹用于核对。USB 直连模式下本 App 无法直接连，需电脑端 adb 或车机自带网络 ADB。");
+        refreshAdbStatus();
+    }
+
+    private void refreshAdbStatus() {
+        if (adbBridge == null) adbBridge = new AdbBridge(this);
+        String s = "密钥: " + (adbBridge.hasKey() ? "已生成" : "未生成") + "\n"
+                + "指纹(SHA-256): " + adbBridge.getFingerprint() + "\n"
+                + "公钥: " + adbBridge.getAdbPublicKey();
+        if (adbView != null) adbView.setText(s);
+    }
+
+    private void showPubKey() {
+        refreshAdbStatus();
+        copy(adbBridge.getAdbPublicKey());
+        Toast.makeText(this, "公钥已复制", Toast.LENGTH_LONG).show();
+    }
+
+    private String adbStatus() {
+        refreshAdbStatus();
+        return adbView.getText().toString();
+    }
+
+    private void runAdb(String cmd) {
+        String host = adbHost.getText().toString().trim();
+        int port;
+        try {
+            port = Integer.parseInt(adbPort.getText().toString().trim());
+        } catch (Exception e) {
+            port = 5555;
+        }
+        final String h = host.isEmpty() ? "127.0.0.1" : host;
+        final int p = port;
+        appendLog("[ADB] $ " + cmd);
+        runAsync("ADB: " + cmd, () -> {
+            AdbBridge.Result r = adbBridge.run(h, p, cmd, 12000);
+            return r.toText();
+        }, adbView);
+    }
+
+    // ================= ⑨ 无障碍自启动辅助 =================
+
+    private void buildAccSection(LinearLayout root) {
+        section(root, "⑨ 自启动/极速模式 无障碍辅助（默认只探测）");
+        accView = addBody(root, "");
+        dumpView = addBody(root, "节点 dump：\n" + AutoBootService.lastDump);
+        LinearLayout r1 = row(root);
+        addBtn(r1, "打开无障碍设置", v -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        addBtn(r1, "打开应用详情", v -> openAppDetail());
+        LinearLayout r2 = row(root);
+        addBtn(r2, "刷新状态", v -> refreshAccStatus());
+        addBtn(r2, "立即采集窗口", v -> {
+            refreshAccStatus();
+            dumpView.setText("最近采集: " + AutoBootService.lastDump);
+            int lines = AutoBootService.lastDump == null ? 0 : AutoBootService.lastDump.split("\n").length;
+            appendLog("[无障碍] 已采集当前窗口节点，约 " + lines + " 行");
+        });
+
+        autoClickChk = new CheckBox(this);
+        autoClickChk.setText("允许自动点击（实验性：仅设置/比亚迪页且匹配本应用名时点击开关）");
+        autoClickChk.setTextSize(11);
+        autoClickChk.setChecked(getSharedPreferences(AutoBootService.PREFS, MODE_PRIVATE)
+                .getBoolean(AutoBootService.KEY_AUTO, false));
+        autoClickChk.setOnCheckedChangeListener((b, c) -> {
+            getSharedPreferences(AutoBootService.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(AutoBootService.KEY_AUTO, c).apply();
+            appendLog("[无障碍] 自动点击=" + c);
+        });
+        root.addView(autoClickChk);
+
+        addBody(root, "操作：先在系统设置里开启本应用无障碍；把车机切到“启动管理/自启动/极速模式”页面，点“立即采集窗口”，把节点 dump 发回，即可固化对应 resource-id。自动点击默认关闭，确认页面结构后再勾选。");
+        refreshAccStatus();
+    }
+
+    private void refreshAccStatus() {
+        boolean enabled = isAccEnabled();
+        boolean auto = getSharedPreferences(AutoBootService.PREFS, MODE_PRIVATE)
+                .getBoolean(AutoBootService.KEY_AUTO, false);
+        String s = "无障碍服务: " + (enabled ? "已开启" : "未开启") + "\n"
+                + "自动点击: " + (auto ? "已开启（实验性）" : "关闭（仅采集）") + "\n"
+                + "最近动作: " + AutoBootService.lastAction;
+        if (accView != null) accView.setText(s);
+    }
+
+    private String accStatus() {
+        refreshAccStatus();
+        return accView.getText().toString();
+    }
+
+    private boolean isAccEnabled() {
+        try {
+            String flat = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String comp = getPackageName() + "/" + AutoBootService.class.getName();
+            return flat != null && flat.contains(comp);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void openSettings(String action) {
+        try {
+            startActivity(new Intent(action));
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openAppDetail() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开应用详情: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (accView != null) refreshAccStatus();
     }
 
     private void startTone() {

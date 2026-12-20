@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.local.bydprobe'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.local.bydprobe"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "0.1-test"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    // 零第三方依赖：全部使用 Android framework，便于审计与离线构建
+}
